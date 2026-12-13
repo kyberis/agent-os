@@ -43,23 +43,60 @@ function toGatewayModelId(model, fallback = "openai/gpt-4o-mini") {
   if (trimmed.includes("/")) return trimmed;
   return `openai/${trimmed}`;
 }
+function envValue(env, key) {
+  const v = env[key]?.trim();
+  return v ? v : null;
+}
+function resolveLlmProvider(env = process.env) {
+  const explicit = envValue(env, "AI_PROVIDER")?.toLowerCase();
+  if (explicit === "gateway" || explicit === "vercel") return "gateway";
+  if (explicit === "openai-compatible" || explicit === "openai" || explicit === "custom") {
+    return "openai-compatible";
+  }
+  return envValue(env, "AI_BASE_URL") ? "openai-compatible" : "gateway";
+}
+async function resolveLlmEndpoint(options = {}) {
+  const env = options.env ?? process.env;
+  const provider = resolveLlmProvider(env);
+  const forcedModel = envValue(env, "AI_MODEL");
+  if (provider === "openai-compatible") {
+    const baseUrl = (envValue(env, "AI_BASE_URL") ?? "https://api.openai.com/v1").replace(/\/+$/, "");
+    const apiKey = envValue(env, "AI_API_KEY") ?? envValue(env, "OPENAI_API_KEY");
+    return { provider, baseUrl, apiKey, forcedModel };
+  }
+  return {
+    provider,
+    baseUrl: (options.baseUrl ?? VERCEL_AI_GATEWAY_BASE).replace(/\/+$/, ""),
+    apiKey: await resolveGatewayApiKey(options),
+    forcedModel
+  };
+}
+function hasLlmConfigInEnv(options = {}) {
+  const env = options.env ?? process.env;
+  if (resolveLlmProvider(env) === "openai-compatible") return true;
+  return resolveGatewayApiKeySync(options) !== null;
+}
+function toProviderModelId(model, endpoint) {
+  if (endpoint.forcedModel) return endpoint.forcedModel;
+  if (endpoint.provider === "gateway") return toGatewayModelId(model);
+  const trimmed = model.trim() || "gpt-4o-mini";
+  return trimmed.startsWith("openai/") ? trimmed.slice("openai/".length) : trimmed;
+}
 async function fetchGatewayChatCompletions(body, options = {}) {
-  const apiKey = await resolveGatewayApiKey(options);
-  if (!apiKey) {
+  const endpoint = await resolveLlmEndpoint(options);
+  if (endpoint.provider === "gateway" && !endpoint.apiKey) {
     return new Response(
       JSON.stringify({ error: { message: "AI Gateway not configured" } }),
       { status: 401, headers: { "Content-Type": "application/json" } }
     );
   }
   const doFetch = options.fetchImpl ?? fetch;
-  const base = options.baseUrl ?? VERCEL_AI_GATEWAY_BASE;
-  return doFetch(`${base}/chat/completions`, {
+  const headers = { "Content-Type": "application/json" };
+  if (endpoint.apiKey) headers.Authorization = `Bearer ${endpoint.apiKey}`;
+  return doFetch(`${endpoint.baseUrl}/chat/completions`, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`
-    },
-    body: JSON.stringify({ ...body, model: toGatewayModelId(body.model) })
+    headers,
+    body: JSON.stringify({ ...body, model: toProviderModelId(body.model, endpoint) })
   });
 }
 
@@ -204,12 +241,16 @@ exports.getModelOption = getModelOption;
 exports.getQuotaResetAtUtc = getQuotaResetAtUtc;
 exports.getUtcDay = getUtcDay;
 exports.hasGatewayKeyInEnv = hasGatewayKeyInEnv;
+exports.hasLlmConfigInEnv = hasLlmConfigInEnv;
 exports.hashToBucket = hashToBucket;
 exports.listModelsByProvider = listModelsByProvider;
 exports.peekQuota = peekQuota;
 exports.pickRolloutArm = pickRolloutArm;
 exports.resolveGatewayApiKey = resolveGatewayApiKey;
 exports.resolveGatewayApiKeySync = resolveGatewayApiKeySync;
+exports.resolveLlmEndpoint = resolveLlmEndpoint;
+exports.resolveLlmProvider = resolveLlmProvider;
 exports.toGatewayModelId = toGatewayModelId;
+exports.toProviderModelId = toProviderModelId;
 //# sourceMappingURL=index.cjs.map
 //# sourceMappingURL=index.cjs.map

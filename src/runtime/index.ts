@@ -4,6 +4,10 @@ export {
   VERCEL_OIDC_REQUEST_HEADER,
   fetchGatewayChatCompletions,
   hasGatewayKeyInEnv,
+  hasLlmConfigInEnv,
+  resolveLlmEndpoint,
+  resolveLlmProvider,
+  toProviderModelId,
   resolveGatewayApiKey,
   resolveGatewayApiKeySync,
   toGatewayModelId,
@@ -11,7 +15,10 @@ export {
 export type {
   GatewayChatCompletionsBody,
   GatewayFetchOptions,
+  LlmEndpoint,
+  LlmProvider,
   ResolveGatewayKeyOptions,
+  ResolveLlmEndpointOptions,
 } from "./gateway.js";
 
 export {

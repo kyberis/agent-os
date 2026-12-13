@@ -62,17 +62,58 @@ type GatewayChatCompletionsBody = {
     response_format?: unknown;
     [key: string]: unknown;
 };
-interface GatewayFetchOptions extends ResolveGatewayKeyOptions {
+/**
+ * Which backend serves LLM calls.
+ *
+ * - `gateway` (default): Vercel AI Gateway, model ids in `provider/model` form.
+ * - `openai-compatible`: any server that speaks the OpenAI REST API — OpenAI
+ *   itself, OpenRouter, Ollama, LM Studio, vLLM, LiteLLM, Azure OpenAI proxies.
+ *   Configure with `AI_BASE_URL` (e.g. `http://localhost:11434/v1`),
+ *   optional `AI_API_KEY`, and optional `AI_MODEL` to force one model for
+ *   every flow (local servers rarely host the catalogue's model names).
+ */
+type LlmProvider = "gateway" | "openai-compatible";
+interface LlmEndpoint {
+    provider: LlmProvider;
+    /** Base URL without trailing slash, ending in the API version (`.../v1`). */
+    baseUrl: string;
+    /** Bearer credential; `null` for keyless local servers. */
+    apiKey: string | null;
+    /** When set, replaces every requested model id. */
+    forcedModel: string | null;
+}
+interface ResolveLlmEndpointOptions extends ResolveGatewayKeyOptions {
     /** Override the Gateway base URL (tests, self-hosted proxies). */
     baseUrl?: string;
+}
+/**
+ * Reads `AI_PROVIDER`, `AI_BASE_URL`, `AI_API_KEY` and `AI_MODEL`.
+ * `AI_BASE_URL` on its own selects `openai-compatible`; `AI_PROVIDER=gateway`
+ * forces the Gateway even when a base URL is present.
+ */
+declare function resolveLlmProvider(env?: Record<string, string | undefined>): LlmProvider;
+/** Resolve where to send a chat completion and with which credential. */
+declare function resolveLlmEndpoint(options?: ResolveLlmEndpointOptions): Promise<LlmEndpoint>;
+/** True when LLM calls can be attempted without touching an async fallback. */
+declare function hasLlmConfigInEnv(options?: ResolveGatewayKeyOptions): boolean;
+/**
+ * The model id to put on the wire. The Gateway wants `provider/model`; an
+ * OpenAI-compatible server wants its own name, so a catalogue id such as
+ * `openai/gpt-4o-mini` is reduced to `gpt-4o-mini` there unless the server is
+ * a router that expects qualified ids (OpenRouter), which callers express by
+ * setting `AI_MODEL` or passing an id with a non-openai prefix.
+ */
+declare function toProviderModelId(model: string, endpoint: Pick<LlmEndpoint, "provider" | "forcedModel">): string;
+interface GatewayFetchOptions extends ResolveLlmEndpointOptions {
     /** Injected for tests. Defaults to global `fetch`. */
     fetchImpl?: typeof fetch;
 }
 /**
- * POST to the Gateway's OpenAI-compatible `/chat/completions`. Returns the raw
- * `Response` so callers keep control of streaming; a missing credential
- * produces a 401 in the same JSON error shape the Gateway itself uses, so
- * callers need only one error path.
+ * POST an OpenAI-shaped `/chat/completions` request to the configured
+ * provider (Vercel AI Gateway by default, or any OpenAI-compatible server).
+ * Returns the raw `Response` so callers keep control of streaming; a missing
+ * Gateway credential produces a 401 in the same JSON error shape the Gateway
+ * itself uses, so callers need only one error path.
  */
 declare function fetchGatewayChatCompletions(body: GatewayChatCompletionsBody, options?: GatewayFetchOptions): Promise<Response>;
 
@@ -177,4 +218,4 @@ declare function peekQuota(port: QuotaPort, userId: string, now?: Date): Promise
  */
 declare function consumeQuota(port: QuotaPort, userId: string, now?: Date): Promise<QuotaVerdict>;
 
-export { DEFAULT_GATEWAY_ENV_KEYS, type GatewayChatCompletionsBody, type GatewayFetchOptions, MODEL_CATALOG, type ModelOption, type ModelProvider, type QuotaPort, type QuotaUsage, type QuotaVerdict, type ResolveGatewayKeyOptions, type RolloutConfig, VERCEL_AI_GATEWAY_BASE, VERCEL_OIDC_REQUEST_HEADER, consumeQuota, estimateTurnCostUsd, fetchGatewayChatCompletions, getModelOption, getQuotaResetAtUtc, getUtcDay, hasGatewayKeyInEnv, hashToBucket, listModelsByProvider, peekQuota, pickRolloutArm, resolveGatewayApiKey, resolveGatewayApiKeySync, toGatewayModelId };
+export { DEFAULT_GATEWAY_ENV_KEYS, type GatewayChatCompletionsBody, type GatewayFetchOptions, type LlmEndpoint, type LlmProvider, MODEL_CATALOG, type ModelOption, type ModelProvider, type QuotaPort, type QuotaUsage, type QuotaVerdict, type ResolveGatewayKeyOptions, type ResolveLlmEndpointOptions, type RolloutConfig, VERCEL_AI_GATEWAY_BASE, VERCEL_OIDC_REQUEST_HEADER, consumeQuota, estimateTurnCostUsd, fetchGatewayChatCompletions, getModelOption, getQuotaResetAtUtc, getUtcDay, hasGatewayKeyInEnv, hasLlmConfigInEnv, hashToBucket, listModelsByProvider, peekQuota, pickRolloutArm, resolveGatewayApiKey, resolveGatewayApiKeySync, resolveLlmEndpoint, resolveLlmProvider, toGatewayModelId, toProviderModelId };

@@ -114,25 +114,113 @@ export type GatewayChatCompletionsBody = {
   [key: string]: unknown;
 };
 
-export interface GatewayFetchOptions extends ResolveGatewayKeyOptions {
+/**
+ * Which backend serves LLM calls.
+ *
+ * - `gateway` (default): Vercel AI Gateway, model ids in `provider/model` form.
+ * - `openai-compatible`: any server that speaks the OpenAI REST API — OpenAI
+ *   itself, OpenRouter, Ollama, LM Studio, vLLM, LiteLLM, Azure OpenAI proxies.
+ *   Configure with `AI_BASE_URL` (e.g. `http://localhost:11434/v1`),
+ *   optional `AI_API_KEY`, and optional `AI_MODEL` to force one model for
+ *   every flow (local servers rarely host the catalogue's model names).
+ */
+export type LlmProvider = "gateway" | "openai-compatible";
+
+export interface LlmEndpoint {
+  provider: LlmProvider;
+  /** Base URL without trailing slash, ending in the API version (`.../v1`). */
+  baseUrl: string;
+  /** Bearer credential; `null` for keyless local servers. */
+  apiKey: string | null;
+  /** When set, replaces every requested model id. */
+  forcedModel: string | null;
+}
+
+export interface ResolveLlmEndpointOptions extends ResolveGatewayKeyOptions {
   /** Override the Gateway base URL (tests, self-hosted proxies). */
   baseUrl?: string;
+}
+
+function envValue(env: Record<string, string | undefined>, key: string): string | null {
+  const v = env[key]?.trim();
+  return v ? v : null;
+}
+
+/**
+ * Reads `AI_PROVIDER`, `AI_BASE_URL`, `AI_API_KEY` and `AI_MODEL`.
+ * `AI_BASE_URL` on its own selects `openai-compatible`; `AI_PROVIDER=gateway`
+ * forces the Gateway even when a base URL is present.
+ */
+export function resolveLlmProvider(
+  env: Record<string, string | undefined> = process.env as Record<string, string | undefined>,
+): LlmProvider {
+  const explicit = envValue(env, "AI_PROVIDER")?.toLowerCase();
+  if (explicit === "gateway" || explicit === "vercel") return "gateway";
+  if (explicit === "openai-compatible" || explicit === "openai" || explicit === "custom") {
+    return "openai-compatible";
+  }
+  return envValue(env, "AI_BASE_URL") ? "openai-compatible" : "gateway";
+}
+
+/** Resolve where to send a chat completion and with which credential. */
+export async function resolveLlmEndpoint(
+  options: ResolveLlmEndpointOptions = {},
+): Promise<LlmEndpoint> {
+  const env = options.env ?? (process.env as Record<string, string | undefined>);
+  const provider = resolveLlmProvider(env);
+  const forcedModel = envValue(env, "AI_MODEL");
+  if (provider === "openai-compatible") {
+    const baseUrl = (envValue(env, "AI_BASE_URL") ?? "https://api.openai.com/v1").replace(/\/+$/, "");
+    const apiKey = envValue(env, "AI_API_KEY") ?? envValue(env, "OPENAI_API_KEY");
+    return { provider, baseUrl, apiKey, forcedModel };
+  }
+  return {
+    provider,
+    baseUrl: (options.baseUrl ?? VERCEL_AI_GATEWAY_BASE).replace(/\/+$/, ""),
+    apiKey: await resolveGatewayApiKey(options),
+    forcedModel,
+  };
+}
+
+/** True when LLM calls can be attempted without touching an async fallback. */
+export function hasLlmConfigInEnv(options: ResolveGatewayKeyOptions = {}): boolean {
+  const env = options.env ?? (process.env as Record<string, string | undefined>);
+  if (resolveLlmProvider(env) === "openai-compatible") return true;
+  return resolveGatewayApiKeySync(options) !== null;
+}
+
+/**
+ * The model id to put on the wire. The Gateway wants `provider/model`; an
+ * OpenAI-compatible server wants its own name, so a catalogue id such as
+ * `openai/gpt-4o-mini` is reduced to `gpt-4o-mini` there unless the server is
+ * a router that expects qualified ids (OpenRouter), which callers express by
+ * setting `AI_MODEL` or passing an id with a non-openai prefix.
+ */
+export function toProviderModelId(model: string, endpoint: Pick<LlmEndpoint, "provider" | "forcedModel">): string {
+  if (endpoint.forcedModel) return endpoint.forcedModel;
+  if (endpoint.provider === "gateway") return toGatewayModelId(model);
+  const trimmed = model.trim() || "gpt-4o-mini";
+  return trimmed.startsWith("openai/") ? trimmed.slice("openai/".length) : trimmed;
+}
+
+export interface GatewayFetchOptions extends ResolveLlmEndpointOptions {
   /** Injected for tests. Defaults to global `fetch`. */
   fetchImpl?: typeof fetch;
 }
 
 /**
- * POST to the Gateway's OpenAI-compatible `/chat/completions`. Returns the raw
- * `Response` so callers keep control of streaming; a missing credential
- * produces a 401 in the same JSON error shape the Gateway itself uses, so
- * callers need only one error path.
+ * POST an OpenAI-shaped `/chat/completions` request to the configured
+ * provider (Vercel AI Gateway by default, or any OpenAI-compatible server).
+ * Returns the raw `Response` so callers keep control of streaming; a missing
+ * Gateway credential produces a 401 in the same JSON error shape the Gateway
+ * itself uses, so callers need only one error path.
  */
 export async function fetchGatewayChatCompletions(
   body: GatewayChatCompletionsBody,
   options: GatewayFetchOptions = {},
 ): Promise<Response> {
-  const apiKey = await resolveGatewayApiKey(options);
-  if (!apiKey) {
+  const endpoint = await resolveLlmEndpoint(options);
+  if (endpoint.provider === "gateway" && !endpoint.apiKey) {
     return new Response(
       JSON.stringify({ error: { message: "AI Gateway not configured" } }),
       { status: 401, headers: { "Content-Type": "application/json" } },
@@ -140,14 +228,12 @@ export async function fetchGatewayChatCompletions(
   }
 
   const doFetch = options.fetchImpl ?? fetch;
-  const base = options.baseUrl ?? VERCEL_AI_GATEWAY_BASE;
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (endpoint.apiKey) headers.Authorization = `Bearer ${endpoint.apiKey}`;
 
-  return doFetch(`${base}/chat/completions`, {
+  return doFetch(`${endpoint.baseUrl}/chat/completions`, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({ ...body, model: toGatewayModelId(body.model) }),
+    headers,
+    body: JSON.stringify({ ...body, model: toProviderModelId(body.model, endpoint) }),
   });
 }

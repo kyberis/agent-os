@@ -51,6 +51,8 @@ Model access and per-user budget.
 | `resolveGatewayApiKeySync` / `hasGatewayKeyInEnv` | Same chain without the async fallback. |
 | `toGatewayModelId(model)` | Normalise `gpt-4o-mini` into `openai/gpt-4o-mini`. |
 | `fetchGatewayChatCompletions(body, options)` | POST to the Gateway's OpenAI-compatible endpoint; returns a 401 in the Gateway's own error shape when unconfigured, so callers need one error path. |
+| `resolveLlmProvider(env)` / `resolveLlmEndpoint(options)` | Choose between Vercel AI Gateway (default) and any OpenAI-compatible server (OpenAI, OpenRouter, Ollama, LM Studio, vLLM) from `AI_PROVIDER`, `AI_BASE_URL`, `AI_API_KEY`, `AI_MODEL`. `fetchGatewayChatCompletions` follows the same choice. |
+| `toProviderModelId(model, endpoint)` / `hasLlmConfigInEnv` | Model id for the chosen provider (`AI_MODEL` wins; `openai/` prefix dropped off-gateway); whether LLM calls can be attempted. |
 | `MODEL_CATALOG`, `getModelOption`, `listModelsByProvider`, `estimateTurnCostUsd` | Selectable models and USD-per-million pricing. |
 | `pickRolloutArm(subjectId, config)`, `hashToBucket` | Deterministic, sticky stable/candidate split (FNV-1a) for model and prompt A/B. |
 | `QuotaPort`, `consumeQuota`, `peekQuota`, `getUtcDay`, `getQuotaResetAtUtc` | Daily per-user message allowance shared across channels. |
